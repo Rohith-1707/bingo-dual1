@@ -17,9 +17,9 @@ input{width:7em;text-transform:uppercase;text-align:center}
 .play{display:flex;gap:10px}
 #grid{flex:1;display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
 #grid button{aspect-ratio:1;padding:0;font-size:24px}
-#grid .hit{color:var(--red);border-color:var(--red);text-decoration:line-through 3px}
+#grid .hit{background:#d6293e;border-color:#d6293e;color:#fff}
 #word{display:flex;flex-direction:column;justify-content:space-around;font-size:36px;width:1em}
-#word s{color:var(--red);text-decoration-thickness:4px}
+#word s{background:#d6293e;color:#fff;border-radius:8px;text-decoration:none}
 [hidden]{display:none!important}
 #code{font-size:34px;letter-spacing:6px;user-select:all}
 p{margin:10px 0}
@@ -35,6 +35,7 @@ p{margin:10px 0}
 <div class="play"><div id="grid"></div><div id="word" aria-label="Your BINGO letters"></div></div>
 <p id="tools"><button id="shuffle">Shuffle for me</button> <button id="clear">Clear</button> <button id="ready">I’m ready</button></p>
 <p id="opp"></p>
+<p><button id="again" hidden>Rematch</button></p>
 <button id="leave">Back to start</button>
 </section>
 </main>
@@ -48,7 +49,7 @@ const PREFIX="bingoduel-x7-";
 const say=t=>$("msg").textContent=t;
 const empty=()=>Array(25).fill(0);
 const store=(k,v)=>{try{if(v===undefined)return JSON.parse(sessionStorage.getItem(k));sessionStorage.setItem(k,JSON.stringify(v))}catch(e){return null}};
-let code,me,g,board,peer,conn,guest=null,token,pending=false,online=false;
+let code,me,g,board,peer,conn,guest=null,token,pending=false,online=false,boardRound=null;
 
 function newCode(){
   const L="ABCDEFGHJKLMNPQRSTUVWXYZ",D="23456789",A=L+D;
@@ -57,7 +58,7 @@ function newCode(){
   return c;
 }
 function enter(c,who){
-  code=c;me=who;board=store("board"+c)||empty();
+  code=c;me=who;board=empty();boardRound=null;
   history.replaceState(null,"","#"+c);
   $("lobby").hidden=true;$("game").hidden=false;$("code").textContent=c;
 }
@@ -66,6 +67,10 @@ function apply(m,who){
   if(m.t==="ready")g["r"+who]=true;
   if(m.t==="call"&&g.r1&&g.r2&&g.turn===who&&!g.calls.includes(m.n)){g.calls.push(m.n);g.turn=3-who}
   if(m.t==="score")g["s"+who]={n:m.n,at:m.at};
+  if(m.t==="again"){
+    g["w"+who]=true;
+    if(g.w1&&g.w2){const round=(g.round||0)+1;g={calls:[],turn:round%2+1,round}}
+  }
   sync();
 }
 function sync(){
@@ -112,6 +117,8 @@ function join(c){
 }
 const lines=()=>LINES.filter(l=>l.every(i=>g.calls.includes(board[i]))).length;
 function update(){
+  const round=g.round||0;
+  if(round!==boardRound){boardRound=round;board=store("board"+code+"-"+round)||empty()}
   render();
   const at=g.calls.length,k="s"+me;
   if(g["r"+me]&&at&&g[k]?.at!==at)act({t:"score",n:lines(),at});
@@ -138,7 +145,9 @@ function render(){
   $("tools").hidden=ready;
   $("ready").disabled=board.includes(0)||!online;
   const theirs="BINGO".slice(0,(o===1?a:b)?.n||0);
-  $("opp").textContent=playing?"Friend’s letters: "+(theirs||"none yet"):g["r"+o]?"Your friend is ready.":"Send your friend the code. Waiting for them to be ready.";
+  $("again").hidden=!over;$("again").disabled=!!g["w"+me];
+  $("again").textContent=g["w"+me]?"Waiting for your friend…":g["w"+o]?"Your friend wants a rematch. Play again":"Rematch";
+  $("opp").textContent=over?"Friend’s letters: "+(theirs||"none"):playing?"":g["r"+o]?"Your friend is ready.":"Send your friend the code. Waiting for them to be ready.";
   if(over)say(a.n>=5&&b.n>=5?"BINGO for both. It’s a draw!":(me===1?a:b).n>=5?"BINGO! You win 🎉":"Your friend got BINGO. You lose this one.");
   else if(!ready)say("Tap squares to place 1 to 25 in your own order.");
   else if(!playing)say("Waiting for your friend.");
@@ -155,7 +164,8 @@ $("shuffle").onclick=()=>{
   render();
 };
 $("clear").onclick=()=>{board=empty();render()};
-$("ready").onclick=()=>{store("board"+code,board);act({t:"ready"})};
+$("ready").onclick=()=>{store("board"+code+"-"+(g?.round||0),board);act({t:"ready"})};
+$("again").onclick=()=>act({t:"again"});
 $("leave").onclick=()=>{location.href=location.pathname};
 const h=location.hash.slice(1).toUpperCase();
 if(/^[A-Z0-9]{5}$/.test(h)){const s=store("host"+h);s?host(h,s):join(h)}
