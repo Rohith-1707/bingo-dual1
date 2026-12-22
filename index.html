@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bingo Duel</title>
+<meta name="claude:search" content="A two-player online 5×5 Bingo game. Each player secretly arranges numbers 1 to 25, joins with a five-character game code and takes turns calling numbers. Completed lines strike off the letters of BINGO.">
+<link href="https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef3fb;--card:#fff;--ink:#17337a;--line:#9fb3dd;--red:#d6293e;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101a33;--card:#18264a;--ink:#e4ecff;--line:#465b91;--red:#ff6b7d}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101a33;--card:#18264a;--ink:#e4ecff;--line:#465b91;--red:#ff6b7d}
+body{margin:0;background:var(--bg);color:var(--ink);font:20px "Patrick Hand",cursive,sans-serif}
+main{max-width:460px;margin:auto;padding:16px;text-align:center}
+h1{margin:4px 0;font-size:40px}
+button,input{font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:8px;padding:8px 14px}
+button{cursor:pointer}button:disabled{cursor:default}button:focus-visible{outline:3px solid var(--red)}
+input{width:7em;text-transform:uppercase;text-align:center}
+.play{display:flex;gap:10px}
+#grid{flex:1;display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+#grid button{aspect-ratio:1;padding:0;font-size:24px}
+#grid .hit{color:var(--red);border-color:var(--red);text-decoration:line-through 3px}
+#word{display:flex;flex-direction:column;justify-content:space-around;font-size:36px;width:1em}
+#word s{color:var(--red);text-decoration-thickness:4px}
+[hidden]{display:none!important}
+#code{font-size:34px;letter-spacing:6px;user-select:all}
+p{margin:10px 0}
+</style></head><body><main>
+<h1>Bingo Duel</h1>
+<p id="msg" role="status">Start a game, or enter your friend’s code.</p>
+<section id="lobby">
+<p><button id="create">Create a new game</button></p>
+<p><input id="join" maxlength="5" aria-label="Game code" placeholder="Code"> <button id="joinBtn">Join game</button></p>
+</section>
+<section id="game" hidden>
+<div>Game code <div id="code"></div></div>
+<div class="play"><div id="grid"></div><div id="word" aria-label="Your BINGO letters"></div></div>
+<p id="tools"><button id="shuffle">Shuffle for me</button> <button id="clear">Clear</button> <button id="ready">I’m ready</button></p>
+<p id="opp"></p>
+<button id="leave">Back to start</button>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const LINES=[];
+for(let i=0;i<5;i++)LINES.push([0,1,2,3,4].map(j=>i*5+j),[0,1,2,3,4].map(j=>j*5+i));
+LINES.push([0,6,12,18,24],[4,8,12,16,20]);
+const PREFIX="bingoduel-x7-";
+const say=t=>$("msg").textContent=t;
+const empty=()=>Array(25).fill(0);
+const store=(k,v)=>{try{if(v===undefined)return JSON.parse(sessionStorage.getItem(k));sessionStorage.setItem(k,JSON.stringify(v))}catch(e){return null}};
+let code,me,g,board,peer,conn,guest=null,token,pending=false,online=false;
+
+function newCode(){
+  const L="ABCDEFGHJKLMNPQRSTUVWXYZ",D="23456789",A=L+D;
+  const r=s=>s[crypto.getRandomValues(new Uint32Array(1))[0]%s.length];
+  let c;do{c=Array.from({length:5},()=>r(A)).join("")}while(!/\d/.test(c)||!/[A-Z]/.test(c));
+  return c;
+}
+function enter(c,who){
+  code=c;me=who;board=store("board"+c)||empty();
+  history.replaceState(null,"","#"+c);
+  $("lobby").hidden=true;$("game").hidden=false;$("code").textContent=c;
+}
+// The creator's page keeps the shared game. Boards are never sent.
+function apply(m,who){
+  if(m.t==="ready")g["r"+who]=true;
+  if(m.t==="call"&&g.r1&&g.r2&&g.turn===who&&!g.calls.includes(m.n)){g.calls.push(m.n);g.turn=3-who}
+  if(m.t==="score")g["s"+who]={n:m.n,at:m.at};
+  sync();
+}
+function sync(){
+  store("host"+code,{g,guest});
+  if(conn&&conn.open)conn.send({t:"state",g});
+  update();
+}
+function act(m){
+  if(me===1)apply(m,1);
+  else if(conn&&conn.open){if(m.t==="call")pending=true;conn.send(m)}
+}
+function host(c,saved){
+  enter(c,1);
+  g=saved?saved.g:{calls:[],turn:1};guest=saved?saved.guest:null;
+  peer=new Peer(PREFIX+c);
+  peer.on("open",()=>{online=true;sync()});
+  peer.on("connection",x=>{
+    x.on("data",m=>{
+      if(m.t==="hello"){
+        if(guest&&guest!==m.token){x.send({t:"full"});return}
+        guest=m.token;conn=x;sync();
+      }else if(x===conn)apply(m,2);
+    });
+  });
+  peer.on("disconnected",()=>peer.reconnect());
+  peer.on("error",e=>say(e.type==="unavailable-id"?"Code still in use. Wait a minute and reload.":"Connection problem. Reload the page."));
+  render();say("Creating your game…");
+}
+function join(c){
+  enter(c,2);g=null;
+  token=store("token"+c)||String(Math.random()).slice(2);store("token"+c,token);
+  say("Connecting…");$("grid").replaceChildren();
+  peer=new Peer();
+  peer.on("open",()=>{
+    conn=peer.connect(PREFIX+c,{reliable:true});
+    conn.on("open",()=>conn.send({t:"hello",token}));
+    conn.on("data",m=>{
+      if(m.t==="full")return say("That game already has 2 players.");
+      g=m.g;g.calls=g.calls||[];pending=false;online=true;update();
+    });
+    conn.on("close",()=>say("Lost your friend. Ask them to keep the page open, then reload."));
+  });
+  peer.on("error",()=>say("Can’t reach that game. Check the code, then reload."));
+}
+const lines=()=>LINES.filter(l=>l.every(i=>g.calls.includes(board[i]))).length;
+function update(){
+  render();
+  const at=g.calls.length,k="s"+me;
+  if(g["r"+me]&&at&&g[k]?.at!==at)act({t:"score",n:lines(),at});
+}
+function render(){
+  if(!g)return;
+  const o=3-me,calls=g.calls,ready=!!g["r"+me],playing=g.r1&&g.r2;
+  const a=g.s1,b=g.s2,settled=!calls.length||(a?.at===calls.length&&b?.at===calls.length);
+  const over=calls.length&&settled&&(a.n>=5||b.n>=5);
+  const n=ready?lines():0;
+  $("grid").replaceChildren(...board.map((v,i)=>{
+    const x=document.createElement("button");
+    x.textContent=v||"";x.setAttribute("aria-label",v?"Number "+v:"Empty square");
+    if(calls.includes(v))x.className="hit";
+    x.disabled=ready&&!(playing&&g.turn===me&&settled&&!over&&!pending&&!calls.includes(v));
+    x.onclick=()=>{
+      if(ready)return act({t:"call",n:v});
+      if(v)board[i]=0;else{let k=1;while(board.includes(k))k++;board[i]=k}
+      render();
+    };
+    return x;
+  }));
+  $("word").replaceChildren(..."BINGO".split("").map((c,i)=>{const e=document.createElement(i<n?"s":"span");e.textContent=c;return e}));
+  $("tools").hidden=ready;
+  $("ready").disabled=board.includes(0)||!online;
+  const theirs="BINGO".slice(0,(o===1?a:b)?.n||0);
+  $("opp").textContent=playing?"Friend’s letters: "+(theirs||"none yet"):g["r"+o]?"Your friend is ready.":"Send your friend the code. Waiting for them to be ready.";
+  if(over)say(a.n>=5&&b.n>=5?"BINGO for both. It’s a draw!":(me===1?a:b).n>=5?"BINGO! You win 🎉":"Your friend got BINGO. You lose this one.");
+  else if(!ready)say("Tap squares to place 1 to 25 in your own order.");
+  else if(!playing)say("Waiting for your friend.");
+  else say((g.turn===me?"Your turn: tap a number.":"Friend’s turn.")+(calls.length?" Last call: "+calls.at(-1):""));
+}
+$("create").onclick=()=>host(newCode());
+$("joinBtn").onclick=()=>{
+  const c=$("join").value.trim().toUpperCase();
+  if(/^[A-Z0-9]{5}$/.test(c))join(c);else say("Enter the 5-character code.");
+};
+$("shuffle").onclick=()=>{
+  board=empty().map((_,i)=>i+1);
+  for(let i=24;i>0;i--){const j=Math.floor(Math.random()*(i+1));[board[i],board[j]]=[board[j],board[i]]}
+  render();
+};
+$("clear").onclick=()=>{board=empty();render()};
+$("ready").onclick=()=>{store("board"+code,board);act({t:"ready"})};
+$("leave").onclick=()=>{location.href=location.pathname};
+const h=location.hash.slice(1).toUpperCase();
+if(/^[A-Z0-9]{5}$/.test(h)){const s=store("host"+h);s?host(h,s):join(h)}
+</script></body></html>
